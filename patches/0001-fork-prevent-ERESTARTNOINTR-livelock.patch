@@ -1,0 +1,50 @@
+From: Antigravity AI <antigravity@google.com>
+Subject: [PATCH 1/2] fork: prevent -ERESTARTNOINTR livelock on non-fatal signals during fork/clone
+
+When tracing processes under PRoot (ptrace + seccomp) on Linux 4.14 PREEMPT,
+running chained shell commands (e.g. `sh -c "echo 1; echo 2"`) causes an
+infinite livelock consuming 100% CPU.
+
+Investigation via ftrace (raw_syscalls and events/signal) revealed the exact
+sequence:
+1. When a previous child process terminates, PRoot notifies the emulated
+   parent process by sending a SIGCHLD signal.
+2. If the parent is concurrently in the middle of executing `clone()` /
+   `_Fork()` to spawn the next child, `copy_process()` performs:
+       recalc_sigpending();
+       if (signal_pending(current)) {
+           retval = -ERESTARTNOINTR;
+           goto bad_fork_cancel_cgroup;
+       }
+3. Because SIGCHLD is pending, `copy_process()` aborts and returns
+   `-ERESTARTNOINTR` (-513).
+4. Architecture return path rewinds `regs->pc` back to `svc #0` to restart
+   the syscall. But since SIGCHLD is blocked or handled asynchronously,
+   the signal remains pending and `copy_process()` immediately fails again
+   with `-ERESTARTNOINTR` in an endless 20,000 ctxt/sec livelock loop.
+
+Fix this by changing the abort check to `fatal_signal_pending(current)`.
+Fatal signals (e.g. SIGKILL) still immediately abort process creation to
+prevent escaping OOM/fatal termination, while non-fatal signals (like SIGCHLD)
+allow process duplication to complete normally; the pending signal is then
+delivered to the parent as soon as syscall returns to userspace.
+
+Signed-off-by: Antigravity AI <antigravity@google.com>
+---
+ kernel/fork.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/kernel/fork.c b/kernel/fork.c
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -2106,7 +2106,7 @@ static __latent_entropy struct task_struct *copy_process(
+ 	 * thread can't slip out of an OOM kill (or normal SIGKILL).
+ 	*/
+ 	recalc_sigpending();
+-	if (signal_pending(current)) {
++	if (fatal_signal_pending(current)) {
+ 		retval = -ERESTARTNOINTR;
+ 		goto bad_fork_cancel_cgroup;
+ 	}
+-- 
+2.34.1

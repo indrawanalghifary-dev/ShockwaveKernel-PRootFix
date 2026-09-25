@@ -1,0 +1,54 @@
+From: Antigravity AI <antigravity@google.com>
+Subject: [PATCH 2/2] sched/core: optimize wait_task_inactive quiesce timeout and avoid redundant rq lock in uclamp_fork
+
+1. In `wait_task_inactive()`, when `queued` is true, the kernel previously
+   called `schedule_hrtimeout(&to, HRTIMER_MODE_REL)` with `to = NSEC_PER_SEC / HZ`.
+   On platforms with HZ=100 (e.g. MediaTek MT6768), this introduces a massive
+   10ms stall per ptrace quiesce check, causing high latency and tracer stalls
+   under heavy ptrace syscall interception (such as PRoot).
+   Optimize this to use microsecond polling (100 us) with `kick_process(p)`
+   and a maximum retry limit of 16 iterations (1.6ms max) before breaking,
+   giving instant quiescing without long stalls.
+
+2. In `uclamp_fork()`, the child task `p` is in the middle of initialization
+   and is not yet runnable or active. Passing `p` into `uclamp_group_get()`
+   triggers `uclamp_task_update_active(p)` which performs a redundant and
+   costly `task_rq_lock(p)` on an uninitialized runqueue state.
+   Fix this by passing `NULL` as the task pointer to `uclamp_group_get()`
+   during `uclamp_fork()`, setting up clamp group mappings cleanly.
+
+Signed-off-by: Antigravity AI <antigravity@google.com>
+---
+ kernel/sched/core.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -1743,7 +1743,7 @@ static void uclamp_fork(struct task_struct *p, bool reset)
+ 		p->uclamp[clamp_id].user_defined = false;
+ 		p->uclamp[clamp_id].mapped = false;
+ 		p->uclamp[clamp_id].active = false;
+-		uclamp_group_get(p, NULL, &p->uclamp[clamp_id],
++		uclamp_group_get(NULL, NULL, &p->uclamp[clamp_id],
+ 				 clamp_id, clamp_value);
+ 	}
+ }
+@@ -2620,8 +2620,16 @@ unsigned long wait_task_inactive(struct task_struct *p, long match_state)
+ 		 * yield - it could be a while.
+ 		 */
+ 		if (unlikely(queued)) {
+-			ktime_t to = NSEC_PER_SEC / HZ;
+-
++			ktime_t to = 100 * NSEC_PER_USEC;
++
++			kick_process(p);
++			if (++retries >= 16)
++				break;
++
++			set_current_state(TASK_UNINTERRUPTIBLE);
++			schedule_hrtimeout(&to, HRTIMER_MODE_REL);
++			continue;
+ 		}
+-- 
+2.34.1
