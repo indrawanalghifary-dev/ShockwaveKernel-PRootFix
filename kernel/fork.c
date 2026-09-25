@@ -2107,7 +2107,7 @@ static __latent_entropy struct task_struct *copy_process(
 	 * thread can't slip out of an OOM kill (or normal SIGKILL).
 	*/
 	recalc_sigpending();
-	if (signal_pending(current)) {
+	if (fatal_signal_pending(current)) {
 		retval = -ERESTARTNOINTR;
 		goto bad_fork_cancel_cgroup;
 	}
