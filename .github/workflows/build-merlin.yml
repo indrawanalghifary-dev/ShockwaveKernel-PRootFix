@@ -37,8 +37,10 @@ jobs:
           grep -q "uid != 0 && !is_manager()" drivers/kernelsu/supercall/supercall.c
           grep -q '^CONFIG_KSU_NOPRINTK=y' out/.config
           grep -q '^CONFIG_KSU_ENABLE_FULL_UID_CHECKS=y' out/.config
-          grep -q '^# CONFIG_IKCONFIG_PROC is not set' out/.config
+          ! grep -q '^CONFIG_IKCONFIG=y' out/.config
+          ! grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config
           grep -q '^CONFIG_KSU_FEATURE_ADBROOT=y' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ShockwaveKernel"' out/.config
 
       - name: Build Image.gz-dtb
         run: |
