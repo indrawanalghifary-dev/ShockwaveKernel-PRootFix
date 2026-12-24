@@ -95,7 +95,15 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user 
 	void __user *arg4 = (void __user *)*arg;
 
 	if (magic2 == KSU_INSTALL_MAGIC2) {
-		int fd = ksu_install_fd();
+		uid_t uid = current_uid().val;
+		int fd;
+
+		// only root or the real manager may obtain a ksu_driver fd this way;
+		// otherwise any app could probe reboot magic and detect KernelSU
+		if (uid != 0 && !is_manager())
+			return 0;
+
+		fd = ksu_install_fd();
 
 		pr_info("[%d] install ksu fd: %d\n", current->pid, fd);
 		if (copy_to_user((void __user *)arg4, &fd, sizeof(fd))) {

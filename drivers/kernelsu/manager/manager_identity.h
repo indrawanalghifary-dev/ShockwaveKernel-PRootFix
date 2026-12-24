@@ -14,16 +14,12 @@ static inline bool ksu_is_manager_appid_valid()
 static inline bool is_manager()
 {
 	uid_t appid = current_uid().val % KSU_PER_USER_RANGE;
-	if (appid == 10200 || appid == 10204)
-		return true;
 	return unlikely(ksu_manager_appid == appid);
 }
 
 static inline bool is_uid_manager(uid_t uid)
 {
 	uid_t appid = uid % KSU_PER_USER_RANGE;
-	if (appid == 10200 || appid == 10204)
-		return true;
 	return unlikely(ksu_manager_appid == appid);
 }
 

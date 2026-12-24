@@ -1,0 +1,56 @@
+name: Build ShockwaveKernel merlin (BankFix)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      KBUILD_BUILD_USER: build
+      KBUILD_BUILD_HOST: build
+      KBUILD_BUILD_VERSION: "2"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex \
+            libssl-dev libelf-dev python3 zip unzip \
+            clang lld llvm
+
+      - name: Prepare hardened config (same base as kernel #14)
+        run: |
+          mkdir -p out
+          cp arch/arm64/configs/merlin_bankfix.config out/.config
+          make O=out ARCH=arm64 olddefconfig
+
+      - name: Verify source hardening
+        run: |
+          ! grep -nE "10200|10204" drivers/kernelsu/manager/manager_identity.h
+          ! grep -q "me.weishu.kernelsu\|KOWX712\|9d6f9f8301\|d34c455d0b" drivers/kernelsu/manager/apk_sign.c
+          grep -q "79e590113c" drivers/kernelsu/manager/apk_sign.c
+          grep -q "uid != 0 && !is_manager()" drivers/kernelsu/supercall/supercall.c
+          grep -q '^CONFIG_KSU_NOPRINTK=y' out/.config
+          grep -q '^CONFIG_KSU_ENABLE_FULL_UID_CHECKS=y' out/.config
+          grep -q '^# CONFIG_IKCONFIG_PROC is not set' out/.config
+          grep -q '^CONFIG_KSU_FEATURE_ADBROOT=y' out/.config
+
+      - name: Build Image.gz-dtb
+        run: |
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 LD=ld.lld -j"$(nproc)" Image.gz-dtb
+
+      - name: Check output
+        run: |
+          ls -lh out/arch/arm64/boot/Image.gz-dtb
+          strings out/arch/arm64/boot/Image.gz-dtb | grep -m1 "Linux version 4.14" || true
+
+      - name: Upload kernel image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShockwaveKernel-merlin-BankFix-Image.gz-dtb
+          path: out/arch/arm64/boot/Image.gz-dtb

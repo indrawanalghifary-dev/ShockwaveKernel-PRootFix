@@ -345,35 +345,8 @@ bool is_manager_apk(char *path)
 	}
 #endif
 
-	// dummy.keystore, however, lock it to me.weishu.kernelsu pkgname as per TheSillyOk/33a2a0ed4
-	char buf[KSU_MAX_PACKAGE_NAME];
-	constexpr char p[] = "me.weishu.kernelsu";
-	if (check_v2_signature(path, 0x363, "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549") && 
-		!get_pkg_from_apk_path(buf, path) && !memcmp_inline(buf, p, sizeof(p)))
-		return true;
-
-	// kernelsu official
-	if (check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH))
-		return true;
-
-	// KernelSU Next v3.3.0 (User installed manager)
-	if (check_v2_signature(path, 0x135, "d34c455d0bb15bf1006d894afce2fc533e9b45104a83854ec65756e2b2bcaf25"))
-		return true;
-
-	// KernelSU Next v3.4.0
-	if (check_v2_signature(path, 0x135, "9d6f9f8301db9b9bbe71b2a00a176a1e966bc3b56203981b78449f8d4a329e93"))
-		return true;
-
 	// KernelSU-Next Spoofed Manager (v3.3.0 & v3.4.0 official release: 33294 / 33214)
 	if (check_v2_signature(path, 0x3e6, "79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7"))
-		return true;
-
-	// KernelSU v3.3.0 official
-	if (check_v2_signature(path, 0x108, "d517abce2e254487063313e61dec7e63a97244efb2ea13a5d9650a6ffcef5fc3"))
-		return true;
-
-	// KOWX712/KernelSU
-	if (check_v2_signature(path, 0x375, "484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588"))
 		return true;
 
 	return false;

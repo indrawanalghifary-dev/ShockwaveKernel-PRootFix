@@ -10,6 +10,9 @@
 # Normal rules (sorted alphabetically)
 #
 .*
+!.github/
+!.github/workflows/
+!.github/workflows/*
 *.a
 *.bin
 *.bz2
