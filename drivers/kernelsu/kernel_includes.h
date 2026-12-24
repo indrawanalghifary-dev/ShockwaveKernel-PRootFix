@@ -448,18 +448,32 @@ static inline void kfree_byref(void *buf) { kfree(*(void **)buf); }
  *
  */
 #if defined(CONFIG_KSU_NOPRINTK) && !defined(CONFIG_KSU_DEBUG)
-#ifndef no_printk
+/*
+ * Do not reuse the kernel's no_printk here: on older kernels (4.14) it
+ * expands to printk(), which would recurse into our printk override below.
+ */
+#undef no_printk
 #define no_printk(...) do { } while (0)
-#endif
+
+#undef pr_emerg
 #define pr_emerg(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef pr_alert
 #define pr_alert(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef pr_crit
 #define pr_crit(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef pr_err
 #define pr_err(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef pr_warn
 #define pr_warn(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef pr_notice
 #define pr_notice(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef pr_info
 #define pr_info(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef pr_debug
 #define pr_debug(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef pr_devel
 #define pr_devel(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
+#undef printk
 #define printk(fmt, ...)	no_printk(fmt, ##__VA_ARGS__)
 #endif // CONFIG_KSU_NOPRINTK && !CONFIG_KSU_DEBUG
 
