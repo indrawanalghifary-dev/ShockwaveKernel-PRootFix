@@ -49,6 +49,16 @@ jobs:
       - name: Check output
         run: |
           ls -lh out/arch/arm64/boot/Image.gz-dtb
+          ! grep -q '^CONFIG_IKCONFIG=y' out/.config
+          ! grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config
+          python3 - <<'PY'
+          import zlib
+          data = open('out/arch/arm64/boot/Image.gz-dtb', 'rb').read()
+          raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data)
+          if b'IKCFG_ST' in raw:
+              raise SystemExit('ERROR: IKCONFIG masih tertanam di kernel (IKCFG_ST ditemukan)')
+          print('OK: IKCONFIG tidak tertanam di kernel')
+          PY
           strings out/arch/arm64/boot/Image.gz-dtb | grep -m1 "Linux version 4.14" || true
 
       - name: Upload kernel image
