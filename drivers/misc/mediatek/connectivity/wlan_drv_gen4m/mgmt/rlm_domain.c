@@ -102,7 +102,7 @@ char *g_au1TxPwrOperationLabel[] = {
 };
 #endif
 
-#define PWR_BUF_LEN 200
+#define PWR_BUF_LEN 512
 
 /*******************************************************************************
  *                             D A T A   T Y P E S
@@ -4458,9 +4458,13 @@ void txPwrCtrlShowList(struct ADAPTER *prAdapter, uint8_t filterType,
 			       "Tx Power Ctrl Element-%u: name=[%s], index=[%u], appliedWay=[%u:%s], operation=[%u:%s], ChlSettingCount=[%u]\n",
 			       ++count, prCurElement->name, prCurElement->index,
 			       ucAppliedWay,
-			       g_au1TxPwrAppliedWayLabel[ucAppliedWay - 1],
+			       ucAppliedWay > 0 ?
+				       g_au1TxPwrAppliedWayLabel[ucAppliedWay - 1] :
+				       "unknown",
 			       ucOperation,
-			       g_au1TxPwrOperationLabel[ucOperation - 1],
+			       ucOperation > 0 ?
+				       g_au1TxPwrOperationLabel[ucOperation - 1] :
+				       "unknown",
 			       prCurElement->settingCount);
 
 			for (j = 0; j < prCurElement->settingCount; j++) {
@@ -4469,11 +4473,13 @@ void txPwrCtrlShowList(struct ADAPTER *prAdapter, uint8_t filterType,
 				msgOfs = 0;
 
 				/*Coverity check*/
-				if (prChlSettingList->eChnlType < 0)
+				if ((int)prChlSettingList->eChnlType < 0 ||
+				    (size_t)prChlSettingList->eChnlType >=
+					    ARRAY_SIZE(g_au1TxPwrChlTypeLabel))
 					prChlSettingList->eChnlType = 0;
 
 				/*message head*/
-				msgOfs += snprintf(msgLimit + msgOfs,
+				msgOfs += scnprintf(msgLimit + msgOfs,
 					PWR_BUF_LEN - msgOfs,
 					"Setting-%u:[%s:%u,%u],Legcy:",
 					(j + 1),
@@ -4483,27 +4489,32 @@ void txPwrCtrlShowList(struct ADAPTER *prAdapter, uint8_t filterType,
 					prChlSettingList->channelParam[1]);
 
 				/*print legacy cfg*/
-				for (k = 0; k < PWR_LIMIT_NUM ; k++)
-					msgOfs += snprintf(msgLimit + msgOfs,
+				for (k = 0; k < PWR_LIMIT_NUM &&
+					    msgOfs < PWR_BUF_LEN; k++)
+					msgOfs += scnprintf(msgLimit + msgOfs,
 						PWR_BUF_LEN - msgOfs,
 						"[%u,%d]",
 						prChlSettingList->op[k],
 					    prChlSettingList->i8PwrLimit[k]);
 
 				/*print HE cfg*/
-				msgOfs += snprintf(msgLimit + msgOfs,
-					PWR_BUF_LEN - msgOfs,
-					"HE:");
-				for (k = 0; k < PWR_LIMIT_HE_NUM ; k++)
-					msgOfs += snprintf(msgLimit + msgOfs,
+				if (msgOfs < PWR_BUF_LEN)
+					msgOfs += scnprintf(msgLimit + msgOfs,
+						PWR_BUF_LEN - msgOfs,
+						"HE:");
+				for (k = 0; k < PWR_LIMIT_HE_NUM &&
+					    msgOfs < PWR_BUF_LEN; k++)
+					msgOfs += scnprintf(msgLimit + msgOfs,
 						PWR_BUF_LEN - msgOfs,
 						"[%u,%d]",
 						prChlSettingList->opHE[k],
 					    prChlSettingList->i8PwrLimitHE[k]);
 
 				/*message tail*/
-				if (msgOfs > 0)
-					msgLimit[msgOfs-1] = '\0';
+				if (msgOfs > 0 && msgOfs < PWR_BUF_LEN)
+					msgLimit[msgOfs - 1] = '\0';
+				else if (msgOfs >= PWR_BUF_LEN)
+					msgLimit[PWR_BUF_LEN - 1] = '\0';
 				else
 					msgLimit[0] = '\0';
 
@@ -4546,9 +4557,9 @@ void _txPwrCtrlDeleteElement(struct ADAPTER *prAdapter,
 					((ucSettingCount == 1) ? 0 :
 					(ucSettingCount - 1) *
 					u4SettingSize);
+				linkDel(prCur);
 				kalMemFree(prCurElement, VIR_MEM_TYPE,
 					u4MemSize2);
-				linkDel(prCur);
 			}
 		}
 	}
@@ -4828,20 +4839,23 @@ void rlmDomainShowPwrLimitPerCh(char *message,
 			prcRatePwr = &prPwrLmtHE->cPwrLimitRU26L;
 
 			/*message head*/
-			msgOfs += snprintf(msgLimit + msgOfs,
+			msgOfs += scnprintf(msgLimit + msgOfs,
 				PWR_BUF_LEN - msgOfs,
 				"HE ch=%d,Limit=",
 				prPwrLmtHE->ucCentralCh);
 
 			/*message body*/
-			for (j = PWR_LIMIT_RU26_L; j < PWR_LIMIT_HE_NUM ; j++)
-				msgOfs += snprintf(msgLimit + msgOfs,
+			for (j = PWR_LIMIT_RU26_L;
+			     j < PWR_LIMIT_HE_NUM && msgOfs < PWR_BUF_LEN; j++)
+				msgOfs += scnprintf(msgLimit + msgOfs,
 					PWR_BUF_LEN - msgOfs,
 					"%d,",
 					*(prcRatePwr + j));
 			/*message tail*/
-			if (msgOfs >= 1)
-				msgLimit[msgOfs-1] = '\0';
+			if (msgOfs >= 1 && msgOfs < PWR_BUF_LEN)
+				msgLimit[msgOfs - 1] = '\0';
+			else if (msgOfs >= PWR_BUF_LEN)
+				msgLimit[PWR_BUF_LEN - 1] = '\0';
 			else
 				msgLimit[0] = '\0';
 
@@ -4852,21 +4866,24 @@ void rlmDomainShowPwrLimitPerCh(char *message,
 			prcRatePwr = &prPwrLmt->cPwrLimitCCK;
 
 			/*message head*/
-			msgOfs += snprintf(msgLimit + msgOfs,
+			msgOfs += scnprintf(msgLimit + msgOfs,
 				PWR_BUF_LEN - msgOfs,
 				"legacy ch=%d,Limit=",
 				prPwrLmt->ucCentralCh);
 
 			/*message body*/
-			for (j = PWR_LIMIT_CCK; j < PWR_LIMIT_NUM ; j++)
-				msgOfs += snprintf(msgLimit + msgOfs,
+			for (j = PWR_LIMIT_CCK;
+			     j < PWR_LIMIT_NUM && msgOfs < PWR_BUF_LEN; j++)
+				msgOfs += scnprintf(msgLimit + msgOfs,
 					PWR_BUF_LEN - msgOfs,
 					"%d,",
 					*(prcRatePwr + j));
 
 			/*message tail*/
-			if (msgOfs > 0)
-				msgLimit[msgOfs-1] = '\0';
+			if (msgOfs > 0 && msgOfs < PWR_BUF_LEN)
+				msgLimit[msgOfs - 1] = '\0';
+			else if (msgOfs >= PWR_BUF_LEN)
+				msgLimit[PWR_BUF_LEN - 1] = '\0';
 			else
 				msgLimit[0] = '\0';
 
