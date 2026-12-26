@@ -43,6 +43,8 @@ jobs:
           grep -q 'S_IRUSR | S_IRGRP' kernel/configs.c
           grep -q 'proc_set_user(entry, GLOBAL_ROOT_UID, KGIDT_INIT(1000))' kernel/configs.c
           grep -q '^CONFIG_KSU_FEATURE_ADBROOT=y' out/.config
+          ! grep -q '^CONFIG_KPROBES=y' out/.config
+          ! grep -q '^CONFIG_KPROBE_EVENTS=y' out/.config
           grep -q '^CONFIG_LOCALVERSION="-ShockwaveKernel"' out/.config
 
       - name: Build Image.gz-dtb

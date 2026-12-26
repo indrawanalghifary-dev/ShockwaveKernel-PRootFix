@@ -106,6 +106,8 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 	kbuf[len] = '\0';
 	if (ksu_should_destroy_context(kbuf)) {
 		pr_info("selinux_hide: selinux_transaction_write: destroy: %s \n", kbuf);
+		if (ino == SEL_CONTEXT)
+			return -EINVAL;
 		buf = (const char __user *)current->mm->start_stack;
 	}
 
