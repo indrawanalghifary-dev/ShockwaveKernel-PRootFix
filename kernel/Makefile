@@ -126,9 +126,12 @@ obj-$(CONFIG_HAS_IOMEM) += memremap.o
 
 $(obj)/configs.o: $(obj)/config_data.h
 
+quiet_cmd_ikconfig_gz = GZIP    $@
+cmd_ikconfig_gz = (grep -vE 'CONFIG_KSU|KernelSU' $(KCONFIG_CONFIG) | gzip -n -f -9 > $@) || (rm -f $@ && false)
+
 targets += config_data.gz
 $(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE
-	$(call if_changed,gzip)
+	$(call if_changed,ikconfig_gz)
 
       filechk_ikconfiggz = (echo "static const char kernel_config_data[] __used = MAGIC_START"; cat $< | scripts/basic/bin2c; echo "MAGIC_END;")
 targets += config_data.h

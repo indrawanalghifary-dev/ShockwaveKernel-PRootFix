@@ -37,8 +37,10 @@ jobs:
           grep -q "uid != 0 && !is_manager()" drivers/kernelsu/supercall/supercall.c
           grep -q '^CONFIG_KSU_NOPRINTK=y' out/.config
           grep -q '^CONFIG_KSU_ENABLE_FULL_UID_CHECKS=y' out/.config
-          ! grep -q '^CONFIG_IKCONFIG=y' out/.config
-          ! grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config
+          grep -q '^CONFIG_IKCONFIG=y' out/.config
+          grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config
+          grep -q 'S_IRUSR | S_IRGRP' kernel/configs.c
+          grep -q 'proc_set_user(entry, GLOBAL_ROOT_UID, KGIDT_INIT(1000))' kernel/configs.c
           grep -q '^CONFIG_KSU_FEATURE_ADBROOT=y' out/.config
           grep -q '^CONFIG_LOCALVERSION="-ShockwaveKernel"' out/.config
 
@@ -49,15 +51,23 @@ jobs:
       - name: Check output
         run: |
           ls -lh out/arch/arm64/boot/Image.gz-dtb
-          ! grep -q '^CONFIG_IKCONFIG=y' out/.config
-          ! grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config
+          grep -q '^CONFIG_IKCONFIG=y' out/.config
+          grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config
           python3 - <<'PY'
           import zlib
           data = open('out/arch/arm64/boot/Image.gz-dtb', 'rb').read()
           raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data)
-          if b'IKCFG_ST' in raw:
-              raise SystemExit('ERROR: IKCONFIG masih tertanam di kernel (IKCFG_ST ditemukan)')
-          print('OK: IKCONFIG tidak tertanam di kernel')
+          start = raw.find(b'IKCFG_ST')
+          end = raw.find(b'IKCFG_ED', start + 8) if start != -1 else -1
+          if start == -1 or end == -1:
+              raise SystemExit('ERROR: IKCFG_ST/IKCFG_ED tidak ditemukan (system_server akan crash!)')
+          cfg = zlib.decompress(raw[start + 8:end], 16 + zlib.MAX_WBITS).decode('utf-8', errors='replace')
+          if 'CONFIG_VMAP_STACK=y' not in cfg:
+              raise SystemExit('ERROR: CONFIG_VMAP_STACK=y tidak ada di embedded config')
+          for needle in ('CONFIG_KSU', 'KernelSU'):
+              if needle in cfg:
+                  raise SystemExit(f'ERROR: {needle} masih bocor di embedded /proc/config.gz')
+          print('OK: IKCONFIG aktif untuk system_server dan bersih dari string KSU/KernelSU')
           PY
           strings out/arch/arm64/boot/Image.gz-dtb | grep -m1 "Linux version 4.14" || true
 
