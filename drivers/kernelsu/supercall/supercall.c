@@ -78,31 +78,24 @@ bool ksu_is_su_session_fd(const struct file *filp)
 }
 
 // downstream: make sure to pass arg as reference, this can allow us to extend things.
+// returns 1 if handled by KernelSU, 0 to let sys_reboot fall through to standard checks.
 int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg)
 {
+	uid_t uid = current_uid().val;
+
 	if (magic1 != KSU_INSTALL_MAGIC1)
 		return 0;
 
-	// when ternary on fmt?
-	// cold syscall, we can splurge xD
-	if (magic2 == KSU_INSTALL_MAGIC2)
-		pr_info("sys_reboot: magic: 0x%x id: 0x%x pid: %d comm: %s \n", magic1, magic2, current->pid, current->comm);
-	else
-		pr_info("sys_reboot: magic: 0x%x id: %d pid: %d pid: %s \n", magic1, magic2, current->pid, current->comm);
-
-	// arg4 = (unsigned long)PT_REGS_SYSCALL_PARM4(real_regs);
-	// downstream: dereference arg as arg4 so we can be inline to upstream
-	void __user *arg4 = (void __user *)*arg;
+	// only root or the real manager may obtain a ksu_driver fd or invoke toolkit
+	// supercalls; otherwise fall through so sys_reboot returns -EPERM like stock
+	if (uid != 0 && !is_manager())
+		return 0;
 
 	if (magic2 == KSU_INSTALL_MAGIC2) {
-		uid_t uid = current_uid().val;
+		void __user *arg4 = (void __user *)*arg;
 		int fd;
 
-		// only root or the real manager may obtain a ksu_driver fd this way;
-		// otherwise any app could probe reboot magic and detect KernelSU
-		if (uid != 0 && !is_manager())
-			return 0;
-
+		pr_info("sys_reboot: magic: 0x%x id: 0x%x pid: %d comm: %s \n", magic1, magic2, current->pid, current->comm);
 		fd = ksu_install_fd();
 
 		pr_info("[%d] install ksu fd: %d\n", current->pid, fd);
@@ -111,11 +104,15 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user 
 			ksu_close_fd(fd);
 		}
 
-		return 0;
+		return 1;
 	}
 
+	if (uid != 0)
+		return 0;
+
+	pr_info("sys_reboot: magic: 0x%x id: %d pid: %d pid: %s \n", magic1, magic2, current->pid, current->comm);
 	toolkit_handle_sys_reboot(magic1, magic2, cmd, arg);
-	return 0;
+	return 1;
 }
 
 void __init ksu_supercalls_init(void)

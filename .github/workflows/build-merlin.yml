@@ -35,6 +35,7 @@ jobs:
           ! grep -q "me.weishu.kernelsu\|KOWX712\|9d6f9f8301\|d34c455d0b" drivers/kernelsu/manager/apk_sign.c
           grep -q "79e590113c" drivers/kernelsu/manager/apk_sign.c
           grep -q "uid != 0 && !is_manager()" drivers/kernelsu/supercall/supercall.c
+          grep -q "ksu_handle_sys_reboot(magic1, magic2, cmd, &arg))" kernel/reboot.c
           grep -q '^CONFIG_KSU_NOPRINTK=y' out/.config
           grep -q '^CONFIG_KSU_ENABLE_FULL_UID_CHECKS=y' out/.config
           grep -q '^CONFIG_IKCONFIG=y' out/.config
