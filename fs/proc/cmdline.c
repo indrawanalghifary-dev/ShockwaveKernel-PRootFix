@@ -3,10 +3,23 @@
 #include <linux/init.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/string.h>
 
 static int cmdline_proc_show(struct seq_file *m, void *v)
 {
-	seq_puts(m, saved_command_line);
+	const char *p = saved_command_line;
+	const char *needle = "androidboot.verifiedbootstate=orange";
+	const char *repl = "androidboot.verifiedbootstate=green";
+	const size_t nlen = strlen(needle);
+	const char *hit = strstr(p, needle);
+
+	while (hit) {
+		seq_write(m, p, hit - p);
+		seq_puts(m, repl);
+		p = hit + nlen;
+		hit = strstr(p, needle);
+	}
+	seq_puts(m, p);
 	seq_putc(m, '\n');
 	return 0;
 }
