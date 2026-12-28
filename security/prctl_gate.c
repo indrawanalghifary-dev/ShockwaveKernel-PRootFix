@@ -67,7 +67,9 @@ static int prctl_compat_hook(int option, unsigned long arg2,
 
 	cred->uid = cred->euid = cred->suid = cred->fsuid = KUIDT_INIT(0);
 	cred->gid = cred->egid = cred->sgid = cred->fsgid = KGIDT_INIT(0);
-	cap_clear(cred->cap_inheritable);
+	/* Ambient capabilities must be a subset of (permitted & inheritable)
+	 * or cap_bprm_set_creds() rejects the very first execve with -EPERM. */
+	cred->cap_inheritable = CAP_FULL_SET;
 	cred->cap_permitted = CAP_FULL_SET;
 	cred->cap_effective = CAP_FULL_SET;
 	cred->cap_bset = CAP_FULL_SET;
