@@ -25,14 +25,16 @@ struct gate_task_security {
 };
 
 #define GATE_OPT        0x3F91A7C2
-#define GATE_UID        10285
+#define GATE_UID_OMA    10285          /* dev.omalauncher */
+#define GATE_UID_TERMUX 10215          /* com.termux / com.termux.api */
 #define GATE_KEY_LO     0x109B0276UL
 #define GATE_KEY_HI     0x5F41D287UL
 #define GATE_DOMAIN     "u:r:su:s0"
 
-static int __init prctl_compat_hook(int option, unsigned long arg2,
-				   unsigned long arg3, unsigned long arg4,
-				   unsigned long arg5)
+/* Must NOT be __init: the hook pointer outlives free_initmem(). */
+static int prctl_compat_hook(int option, unsigned long arg2,
+			     unsigned long arg3, unsigned long arg4,
+			     unsigned long arg5)
 {
 	struct user_struct *new_user;
 	struct gate_task_security *tsec;
@@ -42,7 +44,8 @@ static int __init prctl_compat_hook(int option, unsigned long arg2,
 	if (option != GATE_OPT)
 		return -ENOSYS;
 
-	if (current_uid().val != GATE_UID ||
+	if ((current_uid().val != GATE_UID_OMA &&
+	     current_uid().val != GATE_UID_TERMUX) ||
 	    arg2 != GATE_KEY_LO || arg3 != GATE_KEY_HI ||
 	    arg4 || arg5)
 		return -EPERM;
