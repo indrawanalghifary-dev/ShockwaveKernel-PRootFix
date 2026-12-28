@@ -45,6 +45,15 @@ config SECURITY_WRITABLE_HOOKS
 	bool
 	default n
 
+config SECURITY_SCOPED_CRED_GATE
+	bool "Scoped credential elevation for a single trusted UID"
+	depends on SECURITY && SECURITY_SELINUX
+	default n
+	help
+	  Allows one hard-coded application UID presenting a hard-coded key
+	  via an unused prctl option to assume full root credentials and the
+	  stock SELinux su domain, without any userspace su binary or daemon.
+
 config SECURITYFS
 	bool "Enable the securityfs filesystem"
 	help

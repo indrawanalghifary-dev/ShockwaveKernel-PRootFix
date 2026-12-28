@@ -1,0 +1,60 @@
+name: Build ShockwaveKernel merlin (StealthRoot)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [stealthroot]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      KBUILD_BUILD_USER: AxionCI
+      KBUILD_BUILD_HOST: ServerHive
+      KBUILD_BUILD_VERSION: "2"
+      KBUILD_BUILD_TIMESTAMP: "Sat Jun 13 16:55:12 UTC 2026"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies (proven clang/lld toolchain)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex \
+            libssl-dev libelf-dev python3 zip unzip clang lld llvm
+
+      - name: Prepare stock-equivalent config
+        run: |
+          mkdir -p out
+          cp arch/arm64/configs/merlin_stealthroot.config out/.config
+          make O=out ARCH=arm64 olddefconfig
+          grep -q '^CONFIG_SECURITY_SCOPED_CRED_GATE=y' out/.config
+          grep -q '^CONFIG_SECURITY_SELINUX=y' out/.config
+          ! grep -q '^CONFIG_KSU=' out/.config
+          ! grep -q '^CONFIG_KPROBES=y' out/.config
+
+      - name: Build Image.gz-dtb
+        run: |
+          clang --version
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image.gz-dtb
+
+      - name: Verify output
+        run: |
+          ls -lh out/arch/arm64/boot/Image.gz-dtb
+          python3 - <<'PY'
+          import zlib
+          blob = open('out/arch/arm64/boot/Image.gz-dtb', 'rb').read()
+          d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          raw = d.decompress(blob, 200 << 20)
+          i = raw.find(b'Linux version ')
+          print(raw[i:raw.find(b'\n', i)].decode(errors='replace'))
+          for kw in [b'kernelsu', b'apatch', b'scoped_cred', b'prctl_gate', b'stealthroot']:
+              assert kw.lower() not in raw.lower(), kw.decode()
+          print('OK: banner terbaca, tidak ada string manager/root')
+          PY
+
+      - name: Upload kernel image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShockwaveKernel-merlin-StealthRoot-Image.gz-dtb
+          path: out/arch/arm64/boot/Image.gz-dtb
