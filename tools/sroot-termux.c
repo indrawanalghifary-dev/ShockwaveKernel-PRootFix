@@ -10,16 +10,19 @@
 #include <unistd.h>
 
 /*
- * Scoped root helper for dev.omalauncher and com.termux.
+ * Scoped root helper for dev.omalauncher, com.termux, com.izinkan.app and
+ * dynamically allowed UIDs.
  * Calls the kernel prctl gate; on success execs the requested command or
  * /system/bin/sh with full root credentials and the stock u:r:su:s0 domain.
  *
+ * Supports both native syntax ("sroot [cmd [args...]]") and common su-style
+ * invocation ("-c <cmd>", "-s <shell>", "--target <uid>", "--mount-master",
+ * "-h"/"--version", "[uid] [cmd...]"), so root-aware apps with a configurable
+ * su command (e.g. MT Manager) can use it without a /system/bin/su binary.
+ *
  * "--admin" manages the kernel's temporary (reboot-cleared) UID allowlist:
- *   sroot --admin add <uid>
- *   sroot --admin del <uid>
- *   sroot --admin clear
- *   sroot --admin count
- *   sroot --admin list      (prints one allowed UID per line)
+ *   sroot --admin add|del <uid>
+ *   sroot --admin clear|count|list
  * The admin prctl only accepts a task already elevated through the gate.
  */
 #define GATE_OPT        0x3F91A7C2UL
@@ -48,8 +51,22 @@ static void usage(void)
 		"       sroot --help\n"
 		"\n"
 		"No arguments: start /system/bin/sh as root (u:r:su:s0).\n"
+		"su-compatible: -c <cmd>, -s <shell>, --target <uid>,\n"
+		"               --mount-master, -h, [uid] [command...].\n"
 		"--admin: manage the temporary (reboot-cleared) UID allowlist;\n"
 		"         only callable after elevation through the kernel gate.\n");
+}
+
+static void debug_argv(int argc, char **argv)
+{
+	FILE *f = fopen("/data/local/tmp/mt-su-args.log", "a");
+	int i;
+	if (!f)
+		return;
+	for (i = 0; i < argc; i++)
+		fprintf(f, "%s[%d]=<%s> ", i == 0 ? "argv0" : "arg", i, argv[i]);
+	fputc('\n', f);
+	fclose(f);
 }
 
 static int gate_elevate(void)
@@ -65,6 +82,8 @@ static int gate_elevate(void)
 			getuid(), geteuid());
 		return -1;
 	}
+	if (!getenv("PATH"))
+		setenv("PATH", "/system/bin:/system/xbin", 1);
 	return 0;
 }
 
@@ -131,8 +150,31 @@ static int gate_admin(int argc, char **argv)
 	return 0;
 }
 
+static bool parse_uid(const char *s, unsigned long *out)
+{
+	char *end;
+	unsigned long v;
+	if (!s || !*s)
+		return false;
+	/* sentinel: *out == ULONG_MAX means "not set yet" */
+	errno = 0;
+	v = strtoul(s, &end, 0);
+	if (errno || *end || end == s || v > UINT32_MAX)
+		return false;
+	*out = v;
+	return true;
+}
+
 int main(int argc, char **argv)
 {
+	const char *shell = "/system/bin/sh";
+	const char *cmd = NULL;
+	unsigned long target_uid = ULONG_MAX;
+	bool login = false;
+	int i = 1;
+
+	debug_argv(argc, argv);
+
 	if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
 		usage();
 		return 0;
@@ -144,10 +186,85 @@ int main(int argc, char **argv)
 	if (argc > 1 && !strcmp(argv[1], "--admin"))
 		return gate_admin(argc, argv);
 
-	if (argc > 1)
-		execvp(argv[1], argv + 1);
+	while (i < argc) {
+		const char *a = argv[i];
+		if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+			usage();
+			return 0;
+		}
+		if (!strcmp(a, "-v") || !strcmp(a, "-V") || !strcmp(a, "--version")) {
+			printf("sroot 1.0 (StealthRoot scoped gate)\n");
+			return 0;
+		}
+		if (!strcmp(a, "-c")) {
+			if (i + 1 >= argc) {
+				fprintf(stderr, "sroot: -c needs a command\n");
+				return 2;
+			}
+			cmd = argv[i + 1];
+			i += 2;
+			break;
+		}
+		if (!strcmp(a, "-s")) {
+			if (i + 1 >= argc) {
+				fprintf(stderr, "sroot: -s needs a shell\n");
+				return 2;
+			}
+			shell = argv[i + 1];
+			i += 2;
+			continue;
+		}
+		if (!strcmp(a, "--target")) {
+			if (i + 1 >= argc || !parse_uid(argv[i + 1], &target_uid)) {
+				fprintf(stderr, "sroot: invalid --target uid\n");
+				return 2;
+			}
+			i += 2;
+			continue;
+		}
+		if (!strcmp(a, "--mount-master")) {
+			i++;
+			continue;
+		}
+		if (!strcmp(a, "-") || !strcmp(a, "-l") || !strcmp(a, "--login")) {
+			login = true;
+			i++;
+			continue;
+		}
+		if (a[0] == '-' && a[1] != '\0') {
+			i++;
+			continue;
+		}
+		break;
+	}
+
+	if (i < argc && target_uid == ULONG_MAX) {
+		unsigned long maybe;
+		char *end;
+		errno = 0;
+		maybe = strtoul(argv[i], &end, 0);
+		if (!errno && *end == '\0' && end != argv[i] && maybe <= UINT32_MAX) {
+			target_uid = maybe;
+			i++;
+		}
+	}
+
+	if (target_uid != ULONG_MAX && target_uid != 0) {
+		if (setgid((gid_t)target_uid) || setuid((uid_t)target_uid)) {
+			fprintf(stderr, "sroot: setuid(%lu) failed: %s\n",
+				target_uid, strerror(errno));
+			return 1;
+		}
+	}
+
+	if (cmd)
+		execl(shell, shell, "-c", cmd, (char *)NULL);
+	else if (i < argc)
+		execvp(argv[i], argv + i);
+	else if (login)
+		execl(shell, shell, "-l", (char *)NULL);
 	else
-		execl("/system/bin/sh", "sh", NULL);
+		execl(shell, shell, (char *)NULL);
 
 	fprintf(stderr, "sroot: exec failed: %s\n", strerror(errno));
 	return 127;
