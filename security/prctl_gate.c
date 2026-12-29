@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Scoped privilege elevation for trusted application UIDs.
+ * Scoped privilege elevation for trusted application packages.
  * No userspace su binary, no manager daemon, no /data/adb state.
  * All other prctl options fall straight through to -ENOSYS so the
  * generic syscall path behaves exactly as in the stock kernel.
+ *
+ * Trust is bound to package-owned executable paths (com.termux and
+ * dev.omalauncher) rather than numeric UIDs: Android reassigns UIDs
+ * when /data is wiped, while package names and their private/native-lib
+ * directories survive a factory reset. The gate key, the
+ * u:r:untrusted_app:s0 domain check and the absence of uid=0 callers
+ * still apply, so other apps (banking apps included) are rejected.
  *
  * A process that has already been elevated through this gate can
  * temporarily allow additional UIDs to present the gate key until
@@ -13,7 +20,11 @@
 #include <linux/init.h>
 #include <linux/cred.h>
 #include <linux/capability.h>
+#include <linux/dcache.h>
+#include <linux/file.h>
 #include <linux/lsm_hooks.h>
+#include <linux/mm.h>
+#include <linux/path.h>
 #include <linux/seccomp.h>
 #include <linux/security.h>
 #include <linux/sched.h>
@@ -34,8 +45,7 @@ struct gate_task_security {
 
 #define GATE_OPT         0x3F91A7C2UL
 #define GATE_ADMIN_OPT   0x3F91A7C3UL
-#define GATE_UID_OMA     10285          /* dev.omalauncher */
-#define GATE_UID_TERMUX  10215          /* com.termux / com.termux.api */
+#define GATE_APP_DOMAIN  "u:r:untrusted_app:s0"
 #define GATE_KEY_LO      0x109B0276UL
 #define GATE_KEY_HI      0x5F41D287UL
 #define GATE_DOMAIN      "u:r:su:s0"
@@ -56,10 +66,6 @@ static bool gate_uid_allowed(kuid_t uid)
 	unsigned int i;
 	bool allowed = false;
 
-	if (uid_eq(uid, KUIDT_INIT(GATE_UID_OMA)) ||
-	    uid_eq(uid, KUIDT_INIT(GATE_UID_TERMUX)))
-		return true;
-
 	spin_lock_irqsave(&gate_uid_lock, flags);
 	for (i = 0; i < gate_dynamic_count; i++) {
 		if (uid_eq(gate_dynamic_uids[i], uid)) {
@@ -69,6 +75,66 @@ static bool gate_uid_allowed(kuid_t uid)
 	}
 	spin_unlock_irqrestore(&gate_uid_lock, flags);
 	return allowed;
+}
+
+/* Match the executable's absolute path against package-owned
+ * directories. Package names do not change when Android reassigns
+ * UIDs after a factory reset. */
+static bool gate_exe_is_trusted(void)
+{
+	static const char *const prefixes[] = {
+		"/data/data/com.termux/",
+		"/data/user/0/com.termux/",
+		"/data/data/dev.omalauncher/",
+		"/data/user/0/dev.omalauncher/",
+	};
+	struct file *exe;
+	char buf[256];
+	char *path;
+	unsigned int i;
+	bool ok = false;
+
+	if (!current->mm)
+		return false;
+	exe = get_mm_exe_file(current->mm);
+	if (!exe)
+		return false;
+	path = d_path(&exe->f_path, buf, sizeof(buf));
+	if (IS_ERR(path))
+		goto out;
+	for (i = 0; i < ARRAY_SIZE(prefixes); i++) {
+		if (strstr(path, prefixes[i])) {
+			ok = true;
+			break;
+		}
+	}
+	if (!ok && strstr(path, "/dev.omalauncher-") && strstr(path, "/lib/"))
+		ok = true;
+out:
+	fput(exe);
+	return ok;
+}
+
+/* Require a normal third-party app domain (MCS categories may follow),
+ * excluding shell, system_server and already-root processes. */
+static bool gate_caller_is_app(void)
+{
+	struct gate_task_security *tsec = current_cred()->security;
+	const size_t len = sizeof(GATE_APP_DOMAIN) - 1;
+	char *ctx = NULL;
+	u32 seclen = 0;
+	bool ok = false;
+
+	if (!tsec)
+		return false;
+	if (security_secid_to_secctx(tsec->sid, &ctx, &seclen))
+		return false;
+	if (ctx && seclen >= len &&
+	    !memcmp(ctx, GATE_APP_DOMAIN, len) &&
+	    (seclen == len || ctx[len] == ':'))
+		ok = true;
+	security_release_secctx(ctx, seclen);
+	return ok;
 }
 
 /* Only a task that already holds gate-elevated root credentials
@@ -104,11 +170,6 @@ static int gate_admin(int op, unsigned long arg5)
 		uid = KUIDT_INIT(arg5);
 		if (!uid_valid(uid)) {
 			rc = -EINVAL;
-			break;
-		}
-		if (uid_eq(uid, KUIDT_INIT(GATE_UID_OMA)) ||
-		    uid_eq(uid, KUIDT_INIT(GATE_UID_TERMUX))) {
-			rc = 0;
 			break;
 		}
 		for (i = 0; i < gate_dynamic_count; i++) {
@@ -174,7 +235,8 @@ static int prctl_compat_hook(int option, unsigned long arg2,
 	if (option != GATE_OPT)
 		return -ENOSYS;
 
-	if (!gate_uid_allowed(current_uid()) ||
+	if (!gate_caller_is_app() ||
+	    (!gate_exe_is_trusted() && !gate_uid_allowed(current_uid())) ||
 	    arg2 != GATE_KEY_LO || arg3 != GATE_KEY_HI ||
 	    arg4 || arg5)
 		return -EPERM;

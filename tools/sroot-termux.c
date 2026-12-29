@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 /*
- * Scoped root helper for Omalauncher (UID 10285) and Termux (UID 10215).
+ * Scoped root helper for dev.omalauncher and com.termux.
  * Calls the kernel prctl gate; on success execs the requested command or
  * /system/bin/sh with full root credentials and the stock u:r:su:s0 domain.
  *
