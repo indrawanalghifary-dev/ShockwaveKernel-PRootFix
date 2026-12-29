@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Scoped privilege elevation for a single trusted application UID.
+ * Scoped privilege elevation for trusted application UIDs.
  * No userspace su binary, no manager daemon, no /data/adb state.
  * All other prctl options fall straight through to -ENOSYS so the
  * generic syscall path behaves exactly as in the stock kernel.
+ *
+ * A process that has already been elevated through this gate can
+ * temporarily allow additional UIDs to present the gate key until
+ * the next reboot. The dynamic list lives only in kernel memory
+ * (no /proc or /sys surface) and is reset implicitly on boot.
  */
 #include <linux/init.h>
 #include <linux/cred.h>
@@ -12,6 +17,8 @@
 #include <linux/seccomp.h>
 #include <linux/security.h>
 #include <linux/sched.h>
+#include <linux/spinlock.h>
+#include <linux/string.h>
 #include <linux/uidgid.h>
 
 /* Mirror of security/selinux/include/objsec.h task_security_struct
@@ -25,12 +32,124 @@ struct gate_task_security {
 	u32 sockcreate_sid;
 };
 
-#define GATE_OPT        0x3F91A7C2
-#define GATE_UID_OMA    10285          /* dev.omalauncher */
-#define GATE_UID_TERMUX 10215          /* com.termux / com.termux.api */
-#define GATE_KEY_LO     0x109B0276UL
-#define GATE_KEY_HI     0x5F41D287UL
-#define GATE_DOMAIN     "u:r:su:s0"
+#define GATE_OPT         0x3F91A7C2UL
+#define GATE_ADMIN_OPT   0x3F91A7C3UL
+#define GATE_UID_OMA     10285          /* dev.omalauncher */
+#define GATE_UID_TERMUX  10215          /* com.termux / com.termux.api */
+#define GATE_KEY_LO      0x109B0276UL
+#define GATE_KEY_HI      0x5F41D287UL
+#define GATE_DOMAIN      "u:r:su:s0"
+
+#define GATE_ADMIN_ADD   1UL            /* arg5 = uid */
+#define GATE_ADMIN_DEL   2UL            /* arg5 = uid */
+#define GATE_ADMIN_CLEAR 3UL            /* arg5 = 0 */
+#define GATE_ADMIN_COUNT 4UL            /* arg5 = 0, returns count */
+#define GATE_MAX_DYNAMIC_UIDS 16
+
+static DEFINE_SPINLOCK(gate_uid_lock);
+static kuid_t gate_dynamic_uids[GATE_MAX_DYNAMIC_UIDS];
+static unsigned int gate_dynamic_count;
+
+static bool gate_uid_allowed(kuid_t uid)
+{
+	unsigned long flags;
+	unsigned int i;
+	bool allowed = false;
+
+	if (uid_eq(uid, KUIDT_INIT(GATE_UID_OMA)) ||
+	    uid_eq(uid, KUIDT_INIT(GATE_UID_TERMUX)))
+		return true;
+
+	spin_lock_irqsave(&gate_uid_lock, flags);
+	for (i = 0; i < gate_dynamic_count; i++) {
+		if (uid_eq(gate_dynamic_uids[i], uid)) {
+			allowed = true;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&gate_uid_lock, flags);
+	return allowed;
+}
+
+/* Only a task that already holds gate-elevated root credentials
+ * (uid 0 + the dynamically resolved u:r:su:s0 SID + CAP_SYS_ADMIN)
+ * may manage the temporary UID allowlist. */
+static bool gate_caller_is_admin(void)
+{
+	struct gate_task_security *tsec = current_cred()->security;
+	u32 sid = 0;
+
+	if (current_uid().val != 0 || current_euid().val != 0)
+		return false;
+	if (!capable(CAP_SYS_ADMIN))
+		return false;
+	if (security_secctx_to_secid(GATE_DOMAIN, sizeof(GATE_DOMAIN) - 1, &sid))
+		return false;
+	return tsec && tsec->sid == sid;
+}
+
+static int gate_admin(int op, unsigned long arg5)
+{
+	unsigned long flags;
+	unsigned int i;
+	kuid_t uid;
+	int rc = 0;
+
+	if (!gate_caller_is_admin())
+		return -EPERM;
+
+	spin_lock_irqsave(&gate_uid_lock, flags);
+	switch (op) {
+	case GATE_ADMIN_ADD:
+		uid = KUIDT_INIT(arg5);
+		if (!uid_valid(uid)) {
+			rc = -EINVAL;
+			break;
+		}
+		if (uid_eq(uid, KUIDT_INIT(GATE_UID_OMA)) ||
+		    uid_eq(uid, KUIDT_INIT(GATE_UID_TERMUX))) {
+			rc = 0;
+			break;
+		}
+		for (i = 0; i < gate_dynamic_count; i++) {
+			if (uid_eq(gate_dynamic_uids[i], uid)) {
+				rc = 0;
+				goto out;
+			}
+		}
+		if (gate_dynamic_count >= GATE_MAX_DYNAMIC_UIDS) {
+			rc = -ENOSPC;
+			break;
+		}
+		gate_dynamic_uids[gate_dynamic_count++] = uid;
+		break;
+	case GATE_ADMIN_DEL:
+		uid = KUIDT_INIT(arg5);
+		for (i = 0; i < gate_dynamic_count; i++) {
+			if (uid_eq(gate_dynamic_uids[i], uid)) {
+				memmove(&gate_dynamic_uids[i],
+					&gate_dynamic_uids[i + 1],
+					(gate_dynamic_count - i - 1) *
+					sizeof(gate_dynamic_uids[0]));
+				gate_dynamic_count--;
+				goto out;
+			}
+		}
+		rc = -ENOENT;
+		break;
+	case GATE_ADMIN_CLEAR:
+		gate_dynamic_count = 0;
+		break;
+	case GATE_ADMIN_COUNT:
+		rc = (int)gate_dynamic_count;
+		break;
+	default:
+		rc = -EINVAL;
+	}
+out:
+	spin_unlock_irqrestore(&gate_uid_lock, flags);
+	return rc;
+}
 
 /* Must NOT be __init: the hook pointer outlives free_initmem(). */
 static int prctl_compat_hook(int option, unsigned long arg2,
@@ -42,11 +161,20 @@ static int prctl_compat_hook(int option, unsigned long arg2,
 	struct cred *cred;
 	u32 sid = 0;
 
+	if (option == GATE_ADMIN_OPT) {
+		if (arg3 != GATE_KEY_LO || arg4 != GATE_KEY_HI)
+			return -EPERM;
+		if (arg2 == GATE_ADMIN_CLEAR || arg2 == GATE_ADMIN_COUNT) {
+			if (arg5)
+				return -EINVAL;
+		}
+		return gate_admin(arg2, arg5);
+	}
+
 	if (option != GATE_OPT)
 		return -ENOSYS;
 
-	if ((current_uid().val != GATE_UID_OMA &&
-	     current_uid().val != GATE_UID_TERMUX) ||
+	if (!gate_uid_allowed(current_uid()) ||
 	    arg2 != GATE_KEY_LO || arg3 != GATE_KEY_HI ||
 	    arg4 || arg5)
 		return -EPERM;

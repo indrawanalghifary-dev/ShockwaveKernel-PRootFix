@@ -3,7 +3,7 @@ name: Build ShockwaveKernel merlin (StealthRoot)
 on:
   workflow_dispatch:
   push:
-    branches: [stealthroot]
+    branches: [stealthroot, stealthroot-iso-e]
 
 jobs:
   build:
@@ -30,6 +30,9 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
           grep -q '^CONFIG_SECURITY_SCOPED_CRED_GATE=y' out/.config
           grep -q '^CONFIG_SECURITY_SELINUX=y' out/.config
+          for opt in SYSVIPC POSIX_MQUEUE IPC_NS BRIDGE_NETFILTER NETLINK_DIAG UNIX_DIAG; do
+            grep -q "^CONFIG_${opt}=y" out/.config
+          done
           ! grep -q '^CONFIG_KSU=' out/.config
           ! grep -q '^CONFIG_KPROBES=y' out/.config
 
@@ -58,3 +61,23 @@ jobs:
         with:
           name: ShockwaveKernel-merlin-StealthRoot-Image.gz-dtb
           path: out/arch/arm64/boot/Image.gz-dtb
+
+  helpers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build sroot helper with Android NDK r30
+        run: |
+          curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r30-linux.zip
+          unzip -q ndk.zip
+          ./android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang \
+            -O2 -Wall -Wextra -o sroot tools/sroot-termux.c
+          file sroot
+
+      - name: Upload sroot helper
+        uses: actions/upload-artifact@v4
+        with:
+          name: BootSwitch-sroot-helper
+          path: sroot

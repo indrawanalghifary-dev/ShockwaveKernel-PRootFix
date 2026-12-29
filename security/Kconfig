@@ -53,7 +53,9 @@ config SECURITY_SCOPED_CRED_GATE
 	  Allows two hard-coded application UIDs (Omalauncher and Termux)
 	  presenting a hard-coded key via an unused prctl option to assume
 	  full root credentials and the stock SELinux su domain, without any
-	  userspace su binary or daemon.
+	  userspace su binary or daemon. A process already elevated through
+	  the gate may allow additional UIDs temporarily (until reboot) via
+	  a second key-gated prctl option, without any /proc or /sys surface.
 
 config SECURITYFS
 	bool "Enable the securityfs filesystem"
