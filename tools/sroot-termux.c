@@ -19,6 +19,7 @@
  *   sroot --admin del <uid>
  *   sroot --admin clear
  *   sroot --admin count
+ *   sroot --admin list      (prints one allowed UID per line)
  * The admin prctl only accepts a task already elevated through the gate.
  */
 #define GATE_OPT        0x3F91A7C2UL
@@ -30,13 +31,20 @@
 #define GATE_ADMIN_DEL   2UL
 #define GATE_ADMIN_CLEAR 3UL
 #define GATE_ADMIN_COUNT 4UL
+#define GATE_ADMIN_LIST  5UL
+#define GATE_MAX_DYNAMIC_UIDS 16
+
+struct gate_admin_list {
+	uint32_t cap;
+	uint32_t uids[GATE_MAX_DYNAMIC_UIDS];
+};
 
 static void usage(void)
 {
 	fprintf(stderr,
 		"Usage: sroot [command [args...]]\n"
 		"       sroot --admin add|del <uid>\n"
-		"       sroot --admin clear|count\n"
+		"       sroot --admin clear|count|list\n"
 		"       sroot --help\n"
 		"\n"
 		"No arguments: start /system/bin/sh as root (u:r:su:s0).\n"
@@ -64,6 +72,7 @@ static int gate_admin(int argc, char **argv)
 {
 	unsigned long op;
 	unsigned long uid = 0;
+	struct gate_admin_list list;
 	char *end;
 	long rc;
 
@@ -91,6 +100,13 @@ static int gate_admin(int argc, char **argv)
 		if (argc != 3)
 			return 2;
 		op = GATE_ADMIN_COUNT;
+	} else if (!strcmp(argv[2], "list")) {
+		if (argc != 3)
+			return 2;
+		op = GATE_ADMIN_LIST;
+		memset(&list, 0, sizeof(list));
+		list.cap = GATE_MAX_DYNAMIC_UIDS;
+		uid = (unsigned long)(uintptr_t)&list;
 	} else {
 		fprintf(stderr, "sroot: unknown admin op '%s'\n", argv[2]);
 		return 2;
@@ -105,7 +121,12 @@ static int gate_admin(int argc, char **argv)
 	}
 	if (op == GATE_ADMIN_COUNT)
 		printf("%ld\n", rc);
-	else
+	else if (op == GATE_ADMIN_LIST) {
+		unsigned int i, n = rc < GATE_MAX_DYNAMIC_UIDS ? (unsigned int)rc
+							    : GATE_MAX_DYNAMIC_UIDS;
+		for (i = 0; i < n; i++)
+			printf("%u\n", list.uids[i]);
+	} else
 		printf("sroot: admin %s ok (rc=%ld)\n", argv[2], rc);
 	return 0;
 }

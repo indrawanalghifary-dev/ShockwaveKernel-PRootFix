@@ -5,8 +5,8 @@
  * All other prctl options fall straight through to -ENOSYS so the
  * generic syscall path behaves exactly as in the stock kernel.
  *
- * Trust is bound to package-owned executable paths (com.termux and
- * dev.omalauncher) rather than numeric UIDs: Android reassigns UIDs
+ * Trust is bound to package-owned executable paths (com.termux,
+ * dev.omalauncher and com.izinkan.app) rather than numeric UIDs: Android reassigns UIDs
  * when /data is wiped, while package names and their private/native-lib
  * directories survive a factory reset. The gate key, the
  * u:r:untrusted_app[_NN]:s0 domain check and the absence of uid=0 callers
@@ -30,6 +30,7 @@
 #include <linux/sched.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
+#include <linux/uaccess.h>
 #include <linux/uidgid.h>
 
 /* Mirror of security/selinux/include/objsec.h task_security_struct
@@ -55,7 +56,13 @@ struct gate_task_security {
 #define GATE_ADMIN_DEL   2UL            /* arg5 = uid */
 #define GATE_ADMIN_CLEAR 3UL            /* arg5 = 0 */
 #define GATE_ADMIN_COUNT 4UL            /* arg5 = 0, returns count */
+#define GATE_ADMIN_LIST  5UL            /* arg5 = struct gate_admin_list __user * */
 #define GATE_MAX_DYNAMIC_UIDS 16
+
+struct gate_admin_list {
+	u32 cap;                          /* in: capacity of uids[] */
+	u32 uids[GATE_MAX_DYNAMIC_UIDS];  /* out: first min(cap, count) UIDs */
+};
 
 static DEFINE_SPINLOCK(gate_uid_lock);
 static kuid_t gate_dynamic_uids[GATE_MAX_DYNAMIC_UIDS];
@@ -110,6 +117,8 @@ static bool gate_exe_is_trusted(void)
 		}
 	}
 	if (!ok && strstr(path, "/dev.omalauncher-") && strstr(path, "/lib/"))
+		ok = true;
+	if (!ok && strstr(path, "/com.izinkan.app-") && strstr(path, "/lib/"))
 		ok = true;
 out:
 	fput(exe);
@@ -217,6 +226,33 @@ static int gate_admin(int op, unsigned long arg5)
 	case GATE_ADMIN_COUNT:
 		rc = (int)gate_dynamic_count;
 		break;
+	case GATE_ADMIN_LIST: {
+		struct gate_admin_list __user *user =
+			(struct gate_admin_list __user *)(uintptr_t)arg5;
+		u32 tmp[GATE_MAX_DYNAMIC_UIDS];
+		unsigned int cap, n;
+		if (!user) {
+			rc = -EFAULT;
+			break;
+		}
+		if (get_user(cap, &user->cap)) {
+			rc = -EFAULT;
+			break;
+		}
+		if (cap > GATE_MAX_DYNAMIC_UIDS) {
+			rc = -EINVAL;
+			break;
+		}
+		n = min(cap, gate_dynamic_count);
+		for (i = 0; i < n; i++)
+			tmp[i] = (u32)gate_dynamic_uids[i].val;
+		if (n && copy_to_user(user->uids, tmp, n * sizeof(tmp[0]))) {
+			rc = -EFAULT;
+			break;
+		}
+		rc = (int)gate_dynamic_count;
+		break;
+	}
 	default:
 		rc = -EINVAL;
 	}
