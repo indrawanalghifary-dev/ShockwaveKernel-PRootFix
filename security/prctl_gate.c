@@ -295,18 +295,22 @@ static bool sroot_caller_trusted(void)
 static bool sroot_gateway_matches(const char *plain)
 {
 	struct file *f;
-	char buf[SROOT_GATEWAY_SIZE];
+	char *buf;
 	loff_t pos = 0;
 	bool ok = false;
 
-	f = filp_open(SROOT_GATEWAY_PATH, O_RDONLY | O_NOFOLLOW, 0);
-	if (IS_ERR(f))
+	buf = kmalloc(SROOT_GATEWAY_SIZE, GFP_KERNEL);
+	if (!buf)
 		return false;
-	if (i_size_read(file_inode(f)) == SROOT_GATEWAY_SIZE &&
-	    kernel_read(f, buf, SROOT_GATEWAY_SIZE, &pos) == SROOT_GATEWAY_SIZE &&
-	    !memcmp(buf, plain, SROOT_GATEWAY_SIZE))
-		ok = true;
-	fput(f);
+	f = filp_open(SROOT_GATEWAY_PATH, O_RDONLY | O_NOFOLLOW, 0);
+	if (!IS_ERR(f)) {
+		if (i_size_read(file_inode(f)) == SROOT_GATEWAY_SIZE &&
+		    kernel_read(f, buf, SROOT_GATEWAY_SIZE, &pos) == SROOT_GATEWAY_SIZE &&
+		    !memcmp(buf, plain, SROOT_GATEWAY_SIZE))
+			ok = true;
+		fput(f);
+	}
+	kfree(buf);
 	return ok;
 }
 
