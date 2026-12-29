@@ -31,6 +31,19 @@
 #define GATE_ADMIN_CLEAR 3UL
 #define GATE_ADMIN_COUNT 4UL
 
+static void usage(void)
+{
+	fprintf(stderr,
+		"Usage: sroot [command [args...]]\n"
+		"       sroot --admin add|del <uid>\n"
+		"       sroot --admin clear|count\n"
+		"       sroot --help\n"
+		"\n"
+		"No arguments: start /system/bin/sh as root (u:r:su:s0).\n"
+		"--admin: manage the temporary (reboot-cleared) UID allowlist;\n"
+		"         only callable after elevation through the kernel gate.\n");
+}
+
 static int gate_elevate(void)
 {
 	long rc = syscall(SYS_prctl, GATE_OPT, GATE_KEY_LO,
@@ -55,7 +68,7 @@ static int gate_admin(int argc, char **argv)
 	long rc;
 
 	if (argc < 3) {
-		fprintf(stderr, "usage: sroot --admin add|del <uid> | clear | count\n");
+		usage();
 		return 2;
 	}
 	if (!strcmp(argv[2], "add") || !strcmp(argv[2], "del")) {
@@ -99,6 +112,11 @@ static int gate_admin(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+		usage();
+		return 0;
+	}
+
 	if (gate_elevate())
 		return 1;
 
