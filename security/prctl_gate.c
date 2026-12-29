@@ -9,6 +9,7 @@
 #include <linux/cred.h>
 #include <linux/capability.h>
 #include <linux/lsm_hooks.h>
+#include <linux/seccomp.h>
 #include <linux/security.h>
 #include <linux/sched.h>
 #include <linux/uidgid.h>
@@ -86,6 +87,10 @@ static int prctl_compat_hook(int option, unsigned long arg2,
 	}
 
 	commit_creds(cred);
+	/* App/zygote seccomp filters (mount/umount2/chroot SIGSYS) are inherited
+	 * across fork+exec and cannot be removed from userspace. Release this
+	 * thread's filter only after the key check and credential elevation. */
+	seccomp_release_current();
 	return 0;
 }
 

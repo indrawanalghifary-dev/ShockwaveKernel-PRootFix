@@ -527,6 +527,28 @@ void put_seccomp_filter(struct task_struct *tsk)
 	__put_seccomp_filter(tsk->seccomp.filter);
 }
 
+/**
+ * seccomp_release_current - drop the current thread's seccomp filter/mode.
+ *
+ * Only for the scoped credential gate after privilege elevation: each thread
+ * holds its own reference to a (possibly TSYNC-shared) filter, so detaching
+ * current's pointer and releasing that one reference leaves sibling threads
+ * untouched. Future children of current inherit no filter (Seccomp: 0).
+ */
+void seccomp_release_current(void)
+{
+	struct seccomp_filter *filter;
+	unsigned long flags;
+
+	spin_lock_irqsave(&current->sighand->siglock, flags);
+	filter = current->seccomp.filter;
+	current->seccomp.filter = NULL;
+	current->seccomp.mode = SECCOMP_MODE_DISABLED;
+	clear_tsk_thread_flag(current, TIF_SECCOMP);
+	spin_unlock_irqrestore(&current->sighand->siglock, flags);
+	__put_seccomp_filter(filter);
+}
+
 static void seccomp_init_siginfo(siginfo_t *info, int syscall, int reason)
 {
 	memset(info, 0, sizeof(*info));
