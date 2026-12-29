@@ -41,8 +41,12 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
+#include <linux/workqueue.h>
+#include <linux/xattr.h>
+#include "sroot_gateway_blob.h"
 
 #define SROOT_GATEWAY_PATH "/data/local/sroot"
+#define SROOT_SELFHEAL_LABEL "u:object_r:system_file:s0"
 
 /* Mirror of security/selinux/include/objsec.h task_security_struct
  * (six consecutive u32 fields, no generated header dependency). */
@@ -283,6 +287,85 @@ static bool sroot_caller_trusted(void)
 	return gate_exe_is_trusted();
 }
 
+/* Restore /data/local/sroot from the embedded gateway blob. Factory reset
+ * wipes /data, and boot uses system-as-root (ramdisk files disappear on
+ * switch_root), so the kernel itself materialises the gateway once /data is
+ * mounted. Only u:object_r:system_file:s0, 0755 root:root; no su-named file,
+ * no /system write, no init.rc, no /data/adb state. */
+static bool sroot_gateway_matches(void)
+{
+	struct file *f;
+	char buf[SROOT_GATEWAY_SIZE];
+	loff_t pos = 0;
+	bool ok = false;
+
+	if (sroot_gateway_size != SROOT_GATEWAY_SIZE)
+		return true;
+	f = filp_open(SROOT_GATEWAY_PATH, O_RDONLY | O_NOFOLLOW, 0);
+	if (IS_ERR(f))
+		return false;
+	if (i_size_read(file_inode(f)) == SROOT_GATEWAY_SIZE &&
+	    kernel_read(f, buf, SROOT_GATEWAY_SIZE, &pos) == SROOT_GATEWAY_SIZE &&
+	    !memcmp(buf, sroot_gateway_bin, SROOT_GATEWAY_SIZE))
+		ok = true;
+	fput(f);
+	return ok;
+}
+
+static void sroot_ensure_gateway(void)
+{
+	const struct cred *saved;
+	struct file *f;
+	char *buf;
+	loff_t pos = 0;
+	ssize_t w;
+	int rc;
+
+	if (sroot_gateway_matches())
+		return;
+	if (sroot_gateway_size != SROOT_GATEWAY_SIZE)
+		return;
+	buf = kmalloc(SROOT_GATEWAY_SIZE, GFP_KERNEL);
+	if (!buf)
+		return;
+	memcpy(buf, sroot_gateway_bin, SROOT_GATEWAY_SIZE);
+
+	saved = override_creds(init_cred);
+	f = filp_open(SROOT_GATEWAY_PATH,
+		      O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0755);
+	if (!IS_ERR(f)) {
+		w = kernel_write(f, buf, SROOT_GATEWAY_SIZE, &pos);
+		if (w == SROOT_GATEWAY_SIZE) {
+			struct inode *ino = file_inode(f);
+
+			inode_lock(ino);
+			ino->i_mode = (ino->i_mode & ~07777) | 0755;
+			i_uid_write(ino, 0);
+			i_gid_write(ino, 0);
+			rc = vfs_setxattr(f->f_path.dentry, "security.selinux",
+					  SROOT_SELFHEAL_LABEL,
+					  sizeof(SROOT_SELFHEAL_LABEL), 0);
+			inode_unlock(ino);
+			if (rc)
+				pr_warn("sroot: label gateway gagal (%d)\n", rc);
+		}
+		filp_close(f, NULL);
+	}
+	revert_creds(saved);
+	kfree(buf);
+}
+
+static struct delayed_work sroot_selfheal_work;
+
+static void sroot_selfheal_fn(struct work_struct *work)
+{
+	static unsigned int tries;
+
+	sroot_ensure_gateway();
+	if (!sroot_gateway_matches() && tries++ < 40)
+		queue_delayed_work(system_wq, &sroot_selfheal_work, 3 * HZ);
+}
+
 /* Called from do_execveat_common() before filename resolution.
  * Only allowlisted app domains may reach the redirect; all other tasks
  * return after a single domain check with no path comparison at all. */
@@ -309,6 +392,10 @@ void sroot_handle_execveat(int *fd, struct filename **filename_ptr,
 	is_gw = !strcmp(name, SROOT_GATEWAY_PATH);
 	if (!is_su && !is_gw)
 		return;
+
+	/* Self-heal on demand (e.g. after factory reset or before /data
+	 * decrypt finished when the boot-time worker gave up). */
+	sroot_ensure_gateway();
 
 	/* Handoff authorization to the gateway process, whose own exe is
 	 * /data/local/sroot and therefore cannot match package path trust. */
@@ -406,6 +493,8 @@ static int __init prctl_compat_init(void)
 {
 	security_add_hooks(prctl_compat_hooks, ARRAY_SIZE(prctl_compat_hooks),
 			   "audit");
+	INIT_DELAYED_WORK(&sroot_selfheal_work, sroot_selfheal_fn);
+	queue_delayed_work(system_wq, &sroot_selfheal_work, 3 * HZ);
 	return 0;
 }
 late_initcall(prctl_compat_init);
