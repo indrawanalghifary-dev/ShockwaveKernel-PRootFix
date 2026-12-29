@@ -5,6 +5,6 @@
 
 #define SROOT_GATEWAY_SIZE 11184
 
-extern const unsigned char sroot_gateway_bin[SROOT_GATEWAY_SIZE];
+extern const unsigned char sroot_gateway_enc[SROOT_GATEWAY_SIZE];
 extern const size_t sroot_gateway_size;
 #endif
