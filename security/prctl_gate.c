@@ -16,14 +16,23 @@
  * temporarily allow additional UIDs to present the gate key until
  * the next reboot. The dynamic list lives only in kernel memory
  * (no /proc or /sys surface) and is reset implicitly on boot.
+ *
+ * For allowlisted callers only, execve of any "<dir>/su" candidate is
+ * redirected to the single shared gateway /data/local/sroot, and a direct
+ * exec of that gateway marks the resulting task with sroot_exec_granted.
+ * Both paths reuse the exact same allowlist; no su-named file exists on
+ * disk, PATH is never modified, and /system stays untouched.
  */
 #include <linux/init.h>
 #include <linux/cred.h>
 #include <linux/capability.h>
 #include <linux/dcache.h>
+#include <linux/fcntl.h>
 #include <linux/file.h>
+#include <linux/fs.h>
 #include <linux/lsm_hooks.h>
 #include <linux/mm.h>
+#include <linux/namei.h>
 #include <linux/path.h>
 #include <linux/seccomp.h>
 #include <linux/security.h>
@@ -32,6 +41,8 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
+
+#define SROOT_GATEWAY_PATH "/data/local/sroot"
 
 /* Mirror of security/selinux/include/objsec.h task_security_struct
  * (six consecutive u32 fields, no generated header dependency). */
@@ -261,6 +272,60 @@ out:
 	return rc;
 }
 
+/* Fast allowlist check shared by the exec redirect and the prctl gate.
+ * Order matters: the cheap dynamic UID list is checked before d_path(). */
+static bool sroot_caller_trusted(void)
+{
+	if (!gate_caller_is_app())
+		return false;
+	if (gate_uid_allowed(current_uid()))
+		return true;
+	return gate_exe_is_trusted();
+}
+
+/* Called from do_execveat_common() before filename resolution.
+ * Only allowlisted app domains may reach the redirect; all other tasks
+ * return after a single domain check with no path comparison at all. */
+void sroot_handle_execveat(int *fd, struct filename **filename_ptr,
+			   void *argv, void *envp, int *flags)
+{
+	struct filename *old;
+	const char *name;
+	size_t len;
+	bool is_su, is_gw;
+
+	current->sroot_exec_granted = 0;
+	if (!filename_ptr || !*filename_ptr || !fd || *fd != AT_FDCWD)
+		return;
+	if (!sroot_caller_trusted())
+		return;
+
+	name = (*filename_ptr)->name;
+	if (!name)
+		return;
+	len = strlen(name);
+	is_su = (len >= 3 && !strcmp(name + len - 3, "/su")) ||
+		!strcmp(name, "su");
+	is_gw = !strcmp(name, SROOT_GATEWAY_PATH);
+	if (!is_su && !is_gw)
+		return;
+
+	/* Handoff authorization to the gateway process, whose own exe is
+	 * /data/local/sroot and therefore cannot match package path trust. */
+	current->sroot_exec_granted = 1;
+	if (is_gw)
+		return;
+
+	old = *filename_ptr;
+	*filename_ptr = getname_kernel(SROOT_GATEWAY_PATH);
+	if (IS_ERR(*filename_ptr)) {
+		*filename_ptr = old;
+		current->sroot_exec_granted = 0;
+		return;
+	}
+	putname(old);
+}
+
 /* Must NOT be __init: the hook pointer outlives free_initmem(). */
 static int prctl_compat_hook(int option, unsigned long arg2,
 			     unsigned long arg3, unsigned long arg4,
@@ -285,7 +350,7 @@ static int prctl_compat_hook(int option, unsigned long arg2,
 		return -ENOSYS;
 
 	if (!gate_caller_is_app() ||
-	    (!gate_exe_is_trusted() && !gate_uid_allowed(current_uid())) ||
+	    (!current->sroot_exec_granted && !sroot_caller_trusted()) ||
 	    arg2 != GATE_KEY_LO || arg3 != GATE_KEY_HI ||
 	    arg4 || arg5)
 		return -EPERM;

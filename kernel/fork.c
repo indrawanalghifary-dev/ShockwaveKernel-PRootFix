@@ -2065,6 +2065,10 @@ static __latent_entropy struct task_struct *copy_process(
 	 * visible to the system.
 	 */
 
+#ifdef CONFIG_SECURITY_SCOPED_CRED_GATE
+	/* Gateway authorization is per-exec, never inherited across fork. */
+	p->sroot_exec_granted = 0;
+#endif
 	p->start_time = ktime_get_ns();
 	p->real_start_time = ktime_get_boottime_ns();
 

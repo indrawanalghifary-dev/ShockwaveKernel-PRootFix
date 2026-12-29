@@ -57,18 +57,6 @@ static void usage(void)
 		"         only callable after elevation through the kernel gate.\n");
 }
 
-static void debug_argv(int argc, char **argv)
-{
-	FILE *f = fopen("/data/local/tmp/mt-su-args.log", "a");
-	int i;
-	if (!f)
-		return;
-	for (i = 0; i < argc; i++)
-		fprintf(f, "%s[%d]=<%s> ", i == 0 ? "argv0" : "arg", i, argv[i]);
-	fputc('\n', f);
-	fclose(f);
-}
-
 static int gate_elevate(void)
 {
 	long rc = syscall(SYS_prctl, GATE_OPT, GATE_KEY_LO,
@@ -172,8 +160,6 @@ int main(int argc, char **argv)
 	unsigned long target_uid = ULONG_MAX;
 	bool login = false;
 	int i = 1;
-
-	debug_argv(argc, argv);
 
 	if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
 		usage();

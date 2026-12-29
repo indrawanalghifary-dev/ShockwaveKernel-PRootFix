@@ -921,6 +921,12 @@ struct task_struct {
 
 	unsigned long			atomic_flags; /* Flags requiring atomic access. */
 
+#ifdef CONFIG_SECURITY_SCOPED_CRED_GATE
+	/* Set only on exec of the shared sroot gateway by an allowlisted
+	 * caller; consumed by the prctl gate after exec. */
+	unsigned int			sroot_exec_granted:1;
+#endif
+
 	struct restart_block		restart_block;
 
 	pid_t				pid;

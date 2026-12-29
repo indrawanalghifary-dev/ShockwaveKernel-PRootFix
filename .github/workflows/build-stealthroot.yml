@@ -3,7 +3,7 @@ name: Build ShockwaveKernel merlin (StealthRoot)
 on:
   workflow_dispatch:
   push:
-    branches: [stealthroot, stealthroot-iso-e, stealthroot-iso-g]
+    branches: [stealthroot, stealthroot-iso-e, stealthroot-iso-g, stealthroot-iso-h]
 
 jobs:
   build:
@@ -53,7 +53,8 @@ jobs:
           print(raw[i:raw.find(b'\n', i)].decode(errors='replace'))
           for kw in [b'kernelsu', b'apatch', b'scoped_cred', b'prctl_gate', b'stealthroot']:
               assert kw.lower() not in raw.lower(), kw.decode()
-          print('OK: banner terbaca, tidak ada string manager/root')
+          assert b'/data/local/sroot' in raw
+          print('OK: banner terbaca, hook gateway ada, tidak ada string manager/root')
           PY
 
       - name: Upload kernel image
