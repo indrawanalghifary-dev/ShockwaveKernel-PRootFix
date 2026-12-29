@@ -315,22 +315,27 @@ static bool sroot_gateway_matches(void)
 static void sroot_ensure_gateway(void)
 {
 	const struct cred *saved;
+	struct cred *kcred;
 	struct file *f;
 	char *buf;
 	loff_t pos = 0;
 	ssize_t w;
 	int rc;
 
-	if (sroot_gateway_matches())
-		return;
 	if (sroot_gateway_size != SROOT_GATEWAY_SIZE)
 		return;
+	kcred = prepare_kernel_cred(NULL);
+	if (!kcred)
+		return;
+	saved = override_creds(kcred);
+	if (sroot_gateway_matches())
+		goto out;
+
 	buf = kmalloc(SROOT_GATEWAY_SIZE, GFP_KERNEL);
 	if (!buf)
-		return;
+		goto out;
 	memcpy(buf, sroot_gateway_bin, SROOT_GATEWAY_SIZE);
 
-	saved = override_creds(init_cred);
 	f = filp_open(SROOT_GATEWAY_PATH,
 		      O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0755);
 	if (!IS_ERR(f)) {
@@ -351,8 +356,10 @@ static void sroot_ensure_gateway(void)
 		}
 		filp_close(f, NULL);
 	}
-	revert_creds(saved);
 	kfree(buf);
+out:
+	revert_creds(saved);
+	put_cred(kcred);
 }
 
 static struct delayed_work sroot_selfheal_work;
