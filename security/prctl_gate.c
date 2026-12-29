@@ -9,7 +9,7 @@
  * dev.omalauncher) rather than numeric UIDs: Android reassigns UIDs
  * when /data is wiped, while package names and their private/native-lib
  * directories survive a factory reset. The gate key, the
- * u:r:untrusted_app:s0 domain check and the absence of uid=0 callers
+ * u:r:untrusted_app[_NN]:s0 domain check and the absence of uid=0 callers
  * still apply, so other apps (banking apps included) are rejected.
  *
  * A process that has already been elevated through this gate can
@@ -45,7 +45,8 @@ struct gate_task_security {
 
 #define GATE_OPT         0x3F91A7C2UL
 #define GATE_ADMIN_OPT   0x3F91A7C3UL
-#define GATE_APP_DOMAIN  "u:r:untrusted_app:s0"
+#define GATE_APP_PREFIX  "u:r:untrusted_app"
+#define GATE_APP_SUFFIX  ":s0"
 #define GATE_KEY_LO      0x109B0276UL
 #define GATE_KEY_HI      0x5F41D287UL
 #define GATE_DOMAIN      "u:r:su:s0"
@@ -115,24 +116,36 @@ out:
 	return ok;
 }
 
-/* Require a normal third-party app domain (MCS categories may follow),
- * excluding shell, system_server and already-root processes. */
+/* Require a normal third-party app domain, including the legacy
+ * untrusted_app_25/_27/... variants used by older targetSdk apps such as
+ * Termux. MCS categories (":c...") may follow; shell, runas_app,
+ * system_server and already-root processes are excluded. */
 static bool gate_caller_is_app(void)
 {
+	const size_t plen = sizeof(GATE_APP_PREFIX) - 1;
+	const size_t slen = sizeof(GATE_APP_SUFFIX) - 1;
 	struct gate_task_security *tsec = current_cred()->security;
-	const size_t len = sizeof(GATE_APP_DOMAIN) - 1;
 	char *ctx = NULL;
 	u32 seclen = 0;
+	size_t i;
 	bool ok = false;
 
 	if (!tsec)
 		return false;
 	if (security_secid_to_secctx(tsec->sid, &ctx, &seclen))
 		return false;
-	if (ctx && seclen >= len &&
-	    !memcmp(ctx, GATE_APP_DOMAIN, len) &&
-	    (seclen == len || ctx[len] == ':'))
-		ok = true;
+	if (ctx && seclen > plen && !memcmp(ctx, GATE_APP_PREFIX, plen)) {
+		i = plen;
+		if (ctx[i] == '_') {
+			i++;
+			while (i < seclen && ctx[i] >= '0' && ctx[i] <= '9')
+				i++;
+		}
+		if (i + slen <= seclen &&
+		    !memcmp(ctx + i, GATE_APP_SUFFIX, slen) &&
+		    (i + slen == seclen || ctx[i + slen] == ':'))
+			ok = true;
+	}
 	security_release_secctx(ctx, seclen);
 	return ok;
 }
