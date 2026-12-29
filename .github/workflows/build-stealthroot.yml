@@ -3,7 +3,7 @@ name: Build ShockwaveKernel merlin (StealthRoot)
 on:
   workflow_dispatch:
   push:
-    branches: [stealthroot, stealthroot-iso-e, stealthroot-iso-g, stealthroot-iso-h, stealthroot-iso-h2]
+    branches: [stealthroot, stealthroot-iso-e, stealthroot-iso-g, stealthroot-iso-h, stealthroot-iso-h2, stealthroot-iso-h3]
 
 jobs:
   build:

@@ -47,6 +47,7 @@
 
 #define SROOT_GATEWAY_PATH "/data/local/sroot"
 #define SROOT_SELFHEAL_LABEL "u:object_r:system_file:s0"
+#define SROOT_SELFHEAL_DOMAIN "u:r:su:s0"
 
 /* Mirror of security/selinux/include/objsec.h task_security_struct
  * (six consecutive u32 fields, no generated header dependency). */
@@ -325,17 +326,34 @@ static bool sroot_ensure_gateway(void)
 	size_t i;
 	int rc;
 	bool ok = false;
+	static u32 selfheal_sid;
 
 	if (sroot_gateway_size != SROOT_GATEWAY_SIZE)
 		return true;
 	kcred = prepare_kernel_cred(NULL);
-	if (!kcred)
+	if (!kcred) {
+		pr_warn("sroot: self-heal prepare_kernel_cred gagal\n");
 		return false;
+	}
+	/* u:r:kernel:s0 is commonly dontaudit-denied on /data/local writes;
+	 * use the same u:r:su:s0 domain as the manual gateway installer.
+	 * Policy is not loaded at late_initcall, so resolve lazily. */
+	if (!selfheal_sid &&
+	    security_secctx_to_secid(SROOT_SELFHEAL_DOMAIN,
+				     sizeof(SROOT_SELFHEAL_DOMAIN) - 1,
+				     &selfheal_sid))
+		goto out;
+	if (kcred->security) {
+		struct gate_task_security *tsec = kcred->security;
+
+		tsec->sid = selfheal_sid;
+		tsec->osid = selfheal_sid;
+	}
 	saved = override_creds(kcred);
 
 	buf = kmalloc(SROOT_GATEWAY_SIZE, GFP_KERNEL);
 	if (!buf)
-		goto out;
+		goto out_revert;
 	for (i = 0; i < SROOT_GATEWAY_SIZE; i++)
 		buf[i] = sroot_gateway_enc[i] ^
 			 (0x5f ^ ((i * 73 + 0x41) & 0xff));
@@ -347,29 +365,37 @@ static bool sroot_ensure_gateway(void)
 
 	f = filp_open(SROOT_GATEWAY_PATH,
 		      O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0755);
-	if (!IS_ERR(f)) {
-		w = kernel_write(f, buf, SROOT_GATEWAY_SIZE, &pos);
-		if (w == SROOT_GATEWAY_SIZE) {
-			struct inode *ino = file_inode(f);
-
-			inode_lock(ino);
-			ino->i_mode = (ino->i_mode & ~07777) | 0755;
-			i_uid_write(ino, 0);
-			i_gid_write(ino, 0);
-			rc = vfs_setxattr(f->f_path.dentry, "security.selinux",
-					  SROOT_SELFHEAL_LABEL,
-					  sizeof(SROOT_SELFHEAL_LABEL), 0);
-			inode_unlock(ino);
-			if (rc)
-				pr_warn("sroot: label gateway gagal (%d)\n", rc);
-			ok = true;
-		}
-		filp_close(f, NULL);
+	if (IS_ERR(f)) {
+		pr_warn("sroot: self-heal filp_open gagal (%ld)\n", PTR_ERR(f));
+		goto out_free;
 	}
+	w = kernel_write(f, buf, SROOT_GATEWAY_SIZE, &pos);
+	if (w != SROOT_GATEWAY_SIZE) {
+		pr_warn("sroot: self-heal kernel_write gagal (%zd)\n", w);
+	} else {
+		struct inode *ino = file_inode(f);
+
+		inode_lock(ino);
+		ino->i_mode = (ino->i_mode & ~07777) | 0755;
+		i_uid_write(ino, 0);
+		i_gid_write(ino, 0);
+		inode_unlock(ino);
+		/* vfs_setxattr takes inode_lock itself: never nest it. */
+		rc = vfs_setxattr(f->f_path.dentry, "security.selinux",
+				  SROOT_SELFHEAL_LABEL,
+				  sizeof(SROOT_SELFHEAL_LABEL), 0);
+		if (rc)
+			pr_warn("sroot: label gateway gagal (%d)\n", rc);
+		else
+			pr_info("sroot: gateway dipulihkan dari kernel\n");
+		ok = true;
+	}
+	filp_close(f, NULL);
 out_free:
 	kfree(buf);
-out:
+out_revert:
 	revert_creds(saved);
+out:
 	put_cred(kcred);
 	return ok;
 }
